@@ -3,8 +3,9 @@
 # Anthropic, en ne croyant que ce qu'Anthropic a signé :
 #
 #   anthropic-archive-keyring.asc (empreinte vérifiée ci-dessous)
-#     -> dists/stable/InRelease   (signature PGP vérifiée)
-#       -> Packages               (SHA256 listé dans InRelease, vérifié)
+#     -> dists/stable/InRelease, ou Release + Release.gpg
+#                                 (signature PGP vérifiée)
+#       -> Packages               (SHA256 listé dans l'index signé, vérifié)
 #         -> .deb                 (SHA256 listé dans Packages, écrit dans
 #                                  sources.json ; Nix le vérifie au
 #                                  téléchargement)
@@ -31,15 +32,23 @@ fpr=$(gpg --show-keys --with-colons "$root/anthropic-archive-keyring.asc" | awk 
 [ "$fpr" = "$fingerprint" ] || die "clé inattendue : $fpr"
 gpg --dearmor <"$root/anthropic-archive-keyring.asc" >"$work/keyring.gpg"
 
-# 2. Index signé par cette clé.
-curl -fsSL --retry 3 "$repo/dists/stable/InRelease" >"$work/InRelease"
-gpgv --keyring "$work/keyring.gpg" "$work/InRelease" 2>/dev/null ||
-  die "signature de InRelease invalide"
+# 2. Index signé par cette clé. Anthropic a publié un InRelease (signature
+# intégrée) puis, depuis décembre 2026, seulement Release + Release.gpg
+# (signature détachée) : on accepte les deux.
+if curl -fsSL --retry 3 "$repo/dists/stable/InRelease" -o "$work/InRelease.signed" 2>/dev/null; then
+  gpgv --keyring "$work/keyring.gpg" --output "$work/Release" "$work/InRelease.signed" 2>/dev/null ||
+    die "signature de InRelease invalide"
+else
+  curl -fsSL --retry 3 "$repo/dists/stable/Release" -o "$work/Release"
+  curl -fsSL --retry 3 "$repo/dists/stable/Release.gpg" -o "$work/Release.gpg"
+  gpgv --keyring "$work/keyring.gpg" "$work/Release.gpg" "$work/Release" 2>/dev/null ||
+    die "signature de Release invalide"
+fi
 
 # 3. Liste des paquets, dont l'empreinte est dans l'index signé.
 expected=$(awk '/^SHA256:/ { s = 1; next } /^[^ ]/ { s = 0 }
-  s && $3 == "main/binary-amd64/Packages" { print $1; exit }' "$work/InRelease")
-[ -n "$expected" ] || die "Packages absent de InRelease"
+  s && $3 == "main/binary-amd64/Packages" { print $1; exit }' "$work/Release")
+[ -n "$expected" ] || die "Packages absent de l'index signé"
 curl -fsSL --retry 3 "$repo/dists/stable/main/binary-amd64/Packages" >"$work/Packages"
 [ "$(sha256sum "$work/Packages" | cut -d' ' -f1)" = "$expected" ] ||
   die "empreinte de Packages différente de celle signée"
