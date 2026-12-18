@@ -32,18 +32,20 @@ fpr=$(gpg --show-keys --with-colons "$root/anthropic-archive-keyring.asc" | awk 
 [ "$fpr" = "$fingerprint" ] || die "clé inattendue : $fpr"
 gpg --dearmor <"$root/anthropic-archive-keyring.asc" >"$work/keyring.gpg"
 
-# 2. Index signé par cette clé. Anthropic a publié un InRelease (signature
-# intégrée) puis, depuis décembre 2026, seulement Release + Release.gpg
-# (signature détachée) : on accepte les deux.
-if curl -fsSL --retry 3 "$repo/dists/stable/InRelease" -o "$work/InRelease.signed" 2>/dev/null; then
-  gpgv --keyring "$work/keyring.gpg" --output "$work/Release" "$work/InRelease.signed" 2>/dev/null ||
-    die "signature de InRelease invalide"
-else
-  curl -fsSL --retry 3 "$repo/dists/stable/Release" -o "$work/Release"
-  curl -fsSL --retry 3 "$repo/dists/stable/Release.gpg" -o "$work/Release.gpg"
-  gpgv --keyring "$work/keyring.gpg" "$work/Release.gpg" "$work/Release" 2>/dev/null ||
-    die "signature de Release invalide"
+# 2. Index signé par cette clé. Anthropic publie un InRelease (signature
+# intégrée) et/ou Release + Release.gpg (signature détachée) : on essaie
+# d'abord InRelease, puis la signature détachée s'il est absent ou invalide
+# (il a été corrompu côté Anthropic en décembre 2026).
+ok=0
+if curl -fsSL --retry 3 "$repo/dists/stable/InRelease" -o "$work/InRelease.signed" 2>/dev/null &&
+  gpgv --keyring "$work/keyring.gpg" --output "$work/Release" "$work/InRelease.signed" 2>/dev/null; then
+  ok=1
+elif curl -fsSL --retry 3 "$repo/dists/stable/Release" -o "$work/Release" 2>/dev/null &&
+  curl -fsSL --retry 3 "$repo/dists/stable/Release.gpg" -o "$work/Release.gpg" 2>/dev/null &&
+  gpgv --keyring "$work/keyring.gpg" "$work/Release.gpg" "$work/Release" 2>/dev/null; then
+  ok=1
 fi
+[ "$ok" = 1 ] || die "aucune signature valide (InRelease, Release.gpg)"
 
 # 3. Liste des paquets, dont l'empreinte est dans l'index signé.
 expected=$(awk '/^SHA256:/ { s = 1; next } /^[^ ]/ { s = 0 }
